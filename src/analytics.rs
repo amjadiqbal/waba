@@ -235,7 +235,7 @@ type Meter = (std::collections::HashSet<String>, BTreeMap<(String, String), Usag
 pub struct Usage {
     /// Billable messages.
     pub billable: u64,
-    /// Free ones (service window replies, free entry points).
+    /// Ones Meta marked as not billable (free tiers, free entry points).
     pub free: u64,
 }
 

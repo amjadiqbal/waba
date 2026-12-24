@@ -62,9 +62,13 @@ Rotating the secret: set the new one as `WABA_APP_SECRET` and the old one as
 
 Add a real number (it must not be in use on the WhatsApp apps), verify your business, set a
 display name, and add a payment method in WhatsApp Manager. Meta charges per delivered
-template message by category (marketing, utility, authentication); service replies inside the
-24-hour window are free. Check Meta's current pricing page before you launch:
-<https://developers.facebook.com/docs/whatsapp/pricing>.
+message by category (marketing, utility, authentication, service) and by the recipient's
+country. Since 1 October 2026 each number gets 1,000 free service messages a month, and replies
+after Click-to-WhatsApp ads stay free in their entry-point window. `waba::analytics::CostMeter`
+reads Meta's own `billable` flag from each status, so its totals follow whatever the current
+rules are. Meta also plans to move marketing messages to the Marketing Messages API
+(`client.send_marketing`) by October 2027. Check Meta's current pricing page before you launch:
+<https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing>.
 
 ## Common errors
 
