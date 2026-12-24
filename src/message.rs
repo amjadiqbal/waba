@@ -271,6 +271,75 @@ pub enum Action {
     },
     /// Ask for the customer's location.
     LocationRequest,
+    /// Open your catalog; optionally with this product as the thumbnail.
+    Catalog {
+        /// The thumbnail product's retailer id.
+        thumbnail_product_retailer_id: Option<String>,
+    },
+    /// One product.
+    Product {
+        /// The catalog.
+        catalog_id: String,
+        /// The product's retailer id (your SKU).
+        product_retailer_id: String,
+    },
+    /// Up to 30 products in up to 10 sections; needs a text header.
+    ProductList {
+        /// The catalog.
+        catalog_id: String,
+        /// `(section title, retailer ids)`.
+        sections: Vec<(String, Vec<String>)>,
+    },
+}
+
+/// One card of a carousel template.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CarouselCard {
+    header: Value,
+    components: Vec<Value>,
+}
+
+impl CarouselCard {
+    /// A card with an image or video header.
+    pub fn new(media: MediaKind, source: &MediaSource) -> Self {
+        let kind = media.as_str();
+        let mut header = json!({ "type": kind });
+        header[kind] = source_value(source);
+        Self { header: json!({ "type": "header", "parameters": [header] }), components: Vec::new() }
+    }
+
+    /// The card's body variables.
+    #[must_use]
+    pub fn body_text<I: IntoIterator<Item = S>, S: Into<String>>(mut self, values: I) -> Self {
+        self.components.push(json!({ "type": "body", "parameters": text_parameters(values) }));
+        self
+    }
+
+    /// A quick-reply button payload.
+    #[must_use]
+    pub fn quick_reply(mut self, index: u8, payload: impl Into<String>) -> Self {
+        self.components.push(json!({
+            "type": "button", "sub_type": "quick_reply", "index": index.to_string(),
+            "parameters": [{ "type": "payload", "payload": payload.into() }],
+        }));
+        self
+    }
+
+    /// A URL button's variable part.
+    #[must_use]
+    pub fn url(mut self, index: u8, suffix: impl Into<String>) -> Self {
+        self.components.push(json!({
+            "type": "button", "sub_type": "url", "index": index.to_string(),
+            "parameters": [{ "type": "text", "text": suffix.into() }],
+        }));
+        self
+    }
+
+    fn to_value(&self, index: usize) -> Value {
+        let mut components = vec![self.header.clone()];
+        components.extend(self.components.iter().cloned());
+        json!({ "card_index": index, "components": components })
+    }
 }
 
 /// A template message.
@@ -417,6 +486,46 @@ impl Message {
     /// Ask the customer to share their location.
     pub fn location_request(body: impl Into<String>) -> Self {
         Self::interactive(body, Action::LocationRequest)
+    }
+
+    /// A "View catalog" message.
+    pub fn catalog(body: impl Into<String>, thumbnail_product_retailer_id: Option<&str>) -> Self {
+        Self::interactive(
+            body,
+            Action::Catalog { thumbnail_product_retailer_id: thumbnail_product_retailer_id.map(str::to_owned) },
+        )
+    }
+
+    /// One product from a catalog (body optional: pass "").
+    pub fn product(
+        catalog_id: impl Into<String>,
+        product_retailer_id: impl Into<String>,
+        body: impl Into<String>,
+    ) -> Self {
+        Self::interactive(
+            body,
+            Action::Product { catalog_id: catalog_id.into(), product_retailer_id: product_retailer_id.into() },
+        )
+    }
+
+    /// Several products; `header` is required by Meta.
+    pub fn product_list<I, T, P, S>(
+        header: impl Into<String>,
+        body: impl Into<String>,
+        catalog_id: impl Into<String>,
+        sections: I,
+    ) -> Self
+    where
+        I: IntoIterator<Item = (T, P)>,
+        T: Into<String>,
+        P: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let sections = sections
+            .into_iter()
+            .map(|(title, ids)| (title.into(), ids.into_iter().map(Into::into).collect()))
+            .collect();
+        Self::interactive(body, Action::ProductList { catalog_id: catalog_id.into(), sections }).header_text(header)
     }
 
     /// A template.
@@ -595,6 +704,31 @@ impl Message {
         self.body_text([code.clone()]).url_button(0, code)
     }
 
+    /// Fill a copy-code button (coupon, up to 15 characters).
+    #[must_use]
+    pub fn copy_code_button(self, index: u8, code: impl Into<String>) -> Self {
+        self.component(json!({
+            "type": "button", "sub_type": "copy_code", "index": index.to_string(),
+            "parameters": [{ "type": "coupon_code", "coupon_code": code.into() }],
+        }))
+    }
+
+    /// Set a limited-time-offer template's expiry (Unix milliseconds).
+    #[must_use]
+    pub fn offer_expires_at(self, expiration_time_ms: i64) -> Self {
+        self.component(json!({
+            "type": "limited_time_offer",
+            "parameters": [{ "type": "limited_time_offer", "limited_time_offer": { "expiration_time_ms": expiration_time_ms } }],
+        }))
+    }
+
+    /// Fill a carousel template's cards (2-10, in order).
+    #[must_use]
+    pub fn carousel(self, cards: impl IntoIterator<Item = CarouselCard>) -> Self {
+        let cards: Vec<Value> = cards.into_iter().enumerate().map(|(index, card)| card.to_value(index)).collect();
+        self.component(json!({ "type": "carousel", "cards": cards }))
+    }
+
     /// Whether this is a template (allowed outside the 24-hour window).
     pub fn is_template(&self) -> bool {
         matches!(self.kind, Kind::Template(_))
@@ -700,7 +834,9 @@ fn max(what: &str, value: &str, limit: usize) -> Result<()> {
 }
 
 fn validate_interactive(interactive: &Interactive) -> Result<()> {
-    not_empty("body", &interactive.body)?;
+    if !matches!(interactive.action, Action::Product { .. }) {
+        not_empty("body", &interactive.body)?;
+    }
     max("body", &interactive.body, 1024)?;
     if let Some(footer) = &interactive.footer {
         max("footer", footer, 60)?;
@@ -768,7 +904,26 @@ fn validate_interactive(interactive: &Interactive) -> Result<()> {
             not_empty("flow button", cta)?;
             max("flow button", cta, 20)
         }
-        Action::LocationRequest => Ok(()),
+        Action::LocationRequest | Action::Catalog { .. } => Ok(()),
+        Action::Product { catalog_id, product_retailer_id } => {
+            not_empty("catalog id", catalog_id)?;
+            not_empty("product retailer id", product_retailer_id)
+        }
+        Action::ProductList { catalog_id, sections } => {
+            not_empty("catalog id", catalog_id)?;
+            if !matches!(&interactive.header, Some(Header::Text(text)) if !text.trim().is_empty()) {
+                return Err(Error::Invalid("a product list needs a text header".into()));
+            }
+            let items: usize = sections.iter().map(|(_, ids)| ids.len()).sum();
+            if sections.is_empty() || sections.len() > 10 || items == 0 || items > 30 {
+                return Err(Error::Invalid("a product list has 1-10 sections and 1-30 products".into()));
+            }
+            for (title, _) in sections {
+                not_empty("section title", title)?;
+                max("section title", title, 24)?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -845,8 +1000,31 @@ fn interactive_value(interactive: &Interactive) -> Value {
             ("flow", json!({ "name": "flow", "parameters": parameters }))
         }
         Action::LocationRequest => ("location_request_message", json!({ "name": "send_location" })),
+        Action::Catalog { thumbnail_product_retailer_id } => {
+            let mut action = json!({ "name": "catalog_message" });
+            if let Some(id) = thumbnail_product_retailer_id {
+                action["parameters"] = json!({ "thumbnail_product_retailer_id": id });
+            }
+            ("catalog_message", action)
+        }
+        Action::Product { catalog_id, product_retailer_id } => {
+            ("product", json!({ "catalog_id": catalog_id, "product_retailer_id": product_retailer_id }))
+        }
+        Action::ProductList { catalog_id, sections } => (
+            "product_list",
+            json!({
+                "catalog_id": catalog_id,
+                "sections": sections.iter().map(|(title, ids)| json!({
+                    "title": title,
+                    "product_items": ids.iter().map(|id| json!({ "product_retailer_id": id })).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+            }),
+        ),
     };
-    let mut object = json!({ "type": kind, "body": { "text": interactive.body }, "action": action });
+    let mut object = json!({ "type": kind, "action": action });
+    if !interactive.body.is_empty() {
+        object["body"] = json!({ "text": interactive.body });
+    }
     if let Some(header) = &interactive.header {
         object["header"] = header_value(header);
     }

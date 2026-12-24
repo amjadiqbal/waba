@@ -31,7 +31,16 @@ pub(crate) enum Method {
 pub(crate) enum Body {
     None,
     Json(Value),
-    Upload { file: Bytes, mime: String, filename: String },
+    Upload {
+        file: Bytes,
+        mime: String,
+        filename: String,
+    },
+    /// A multipart form: text fields and, optionally, one file part (field, bytes, mime, name).
+    Form {
+        fields: Vec<(String, String)>,
+        file: Option<(String, Bytes, String, String)>,
+    },
 }
 
 /// One request, already resolved to an absolute URL.
@@ -50,7 +59,8 @@ pub(crate) struct Response {
     pub body: Bytes,
 }
 
-pub(crate) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+/// A boxed, sendable future (what the store and dedupe traits return).
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Sends requests. The real one is reqwest over rustls; tests use [`crate::fake`].
 pub(crate) trait Transport: Send + Sync {
@@ -80,6 +90,20 @@ impl Transport for Http {
                         .text("messaging_product", "whatsapp")
                         .text("type", mime)
                         .part("file", part);
+                    builder.multipart(form)
+                }
+                Body::Form { fields, file } => {
+                    let mut form = reqwest::multipart::Form::new();
+                    for (name, value) in fields {
+                        form = form.text(name, value);
+                    }
+                    if let Some((field, bytes, mime, filename)) = file {
+                        let part = reqwest::multipart::Part::stream(bytes)
+                            .file_name(filename)
+                            .mime_str(&mime)
+                            .map_err(|_| Error::Invalid(format!("not a MIME type: {mime}")))?;
+                        form = form.part(field, part);
+                    }
                     builder.multipart(form)
                 }
             };
@@ -249,6 +273,32 @@ impl Client {
         }
     }
 
+    /// The same connection and settings with other credentials: one HTTP pool for many
+    /// tenants (embedded-signup customers, rotated tokens).
+    pub fn with_credentials(
+        &self,
+        token: impl Into<Secret>,
+        phone_number_id: impl Into<String>,
+        business_account_id: Option<&str>,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                transport: self.inner.transport.clone(),
+                token: token.into(),
+                phone_number_id: phone_number_id.into(),
+                business_account_id: business_account_id.map(str::to_owned),
+                base_url: self.inner.base_url.clone(),
+                version: self.inner.version.clone(),
+                retry: self.inner.retry,
+            }),
+        }
+    }
+
+    /// The same client sending from another number of the same business account.
+    pub fn for_number(&self, phone_number_id: impl Into<String>) -> Self {
+        self.with_credentials(self.inner.token.clone(), phone_number_id, self.inner.business_account_id.as_deref())
+    }
+
     /// The phone number id this client sends from.
     pub fn phone_number_id(&self) -> &str {
         &self.inner.phone_number_id
@@ -316,6 +366,54 @@ impl Client {
     /// `DELETE` any Graph path.
     pub async fn delete(&self, path: &str) -> Result<Value> {
         self.json(Method::Delete, path, Body::None).await
+    }
+
+    /// `DELETE` with a JSON body (Meta uses it for unblocking users and removing participants).
+    pub async fn delete_with(&self, path: &str, body: Value) -> Result<Value> {
+        self.json(Method::Delete, path, Body::Json(body)).await
+    }
+
+    /// This number's account and settings: profile, phone numbers, QR codes, blocking,
+    /// webhooks, commerce settings.
+    pub fn business(&self) -> crate::business::Business<'_> {
+        crate::business::Business::new(self)
+    }
+
+    /// Analytics for the business account.
+    pub fn analytics(&self) -> crate::analytics::Analytics<'_> {
+        crate::analytics::Analytics::new(self)
+    }
+
+    /// Flows management and endpoint keys.
+    pub fn flows(&self) -> crate::flows::Flows<'_> {
+        crate::flows::Flows::new(self)
+    }
+
+    /// The Calling API.
+    #[cfg(feature = "calling")]
+    pub fn calls(&self) -> crate::calling::Calls<'_> {
+        crate::calling::Calls::new(self)
+    }
+
+    /// The Groups API (limited availability).
+    #[cfg(feature = "groups")]
+    pub fn groups(&self) -> crate::groups::Groups<'_> {
+        crate::groups::Groups::new(self)
+    }
+
+    /// Send a marketing template through the Marketing Messages API
+    /// (`/{phone-number-id}/marketing_messages`). With `strict`, Meta does not fall back to the
+    /// regular Cloud API when the number is not onboarded (`product_policy: STRICT`).
+    pub async fn send_marketing(&self, to: &str, message: impl Into<Message>, strict: bool) -> Result<SendResponse> {
+        let message = message.into();
+        if !message.is_template() {
+            return Err(Error::Invalid("the Marketing Messages API sends templates only".into()));
+        }
+        message.validate()?;
+        let mut payload = build_payload(to, &message, None)?;
+        payload["product_policy"] = json!(if strict { "STRICT" } else { "CLOUD_API_FALLBACK" });
+        let value = self.json(Method::Post, &self.node_path("marketing_messages"), Body::Json(payload)).await?;
+        parse_send(&value)
     }
 
     pub(crate) fn node_path(&self, edge: &str) -> String {

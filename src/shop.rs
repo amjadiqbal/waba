@@ -12,8 +12,8 @@
 //! ```
 //!
 //! Your template `order_update` must have the named body variables `customer`, `order_id` and
-//! `status`. Payment links for JazzCash and Easypaisa will come through the `pk-payments` crate in
-//! a later version.
+//! `status`. For JazzCash and Easypaisa payment links behind [`payment_link`], see
+//! [`crate::paylink`]; carts from your catalog parse with [`Order::from_inbound`].
 
 use crate::message::{Button, Message};
 use crate::webhook::Inbound;
@@ -139,4 +139,56 @@ pub fn cod_reply(message: &Inbound) -> Option<CodDecision> {
 /// A "Pay now" button for any payment link.
 pub fn payment_link(order_id: &str, amount: &str, url: &str) -> Message {
     Message::cta_url(format!("Order #{order_id}: {amount} to pay."), "Pay now", url)
+}
+
+/// A cart a customer sent from your catalog.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+#[non_exhaustive]
+pub struct Order {
+    /// The catalog.
+    pub catalog_id: String,
+    /// The customer's note.
+    #[serde(default)]
+    pub text: Option<String>,
+    /// The items.
+    #[serde(rename = "product_items", default)]
+    pub items: Vec<OrderItem>,
+}
+
+/// One line of an [`Order`].
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+#[non_exhaustive]
+pub struct OrderItem {
+    /// Your SKU.
+    pub product_retailer_id: String,
+    /// How many.
+    pub quantity: u32,
+    /// Price of one, in `currency` (Meta sends a decimal).
+    pub item_price: f64,
+    /// ISO currency, such as `PKR`.
+    pub currency: String,
+}
+
+impl Order {
+    /// The order in an inbound message, if it is one.
+    pub fn from_inbound(message: &Inbound) -> Option<Self> {
+        match &message.content {
+            crate::webhook::Content::Order(value) => serde_json::from_value(value.clone()).ok(),
+            _ => None,
+        }
+    }
+
+    /// Sum of price × quantity (in the items' currency).
+    pub fn total(&self) -> f64 {
+        self.items.iter().map(|item| item.item_price * f64::from(item.quantity)).sum()
+    }
+
+    /// The total in paisa (or cents), rounded, for payment links.
+    pub fn total_minor_units(&self) -> u64 {
+        let minor = (self.total() * 100.0).round();
+        // Clamped to 0..=u64::MAX first, so the cast cannot wrap.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let minor = minor.clamp(0.0, u64::MAX as f64) as u64;
+        minor
+    }
 }

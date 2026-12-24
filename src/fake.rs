@@ -62,7 +62,9 @@ impl Recorded {
     }
 
     fn is_send(&self) -> bool {
-        self.method == "POST" && self.path.ends_with("/messages") && self.body.get("to").is_some()
+        self.method == "POST"
+            && (self.path.ends_with("/messages") || self.path.ends_with("/marketing_messages"))
+            && self.body.get("to").is_some()
     }
 }
 
@@ -86,6 +88,14 @@ impl Transport for FakeTransport {
                 Body::Json(value) => value.clone(),
                 Body::Upload { mime, filename, file } => {
                     json!({ "upload": { "mime": mime, "filename": filename, "bytes": file.len() } })
+                }
+                Body::Form { fields, file } => {
+                    let mut map: serde_json::Map<String, Value> =
+                        fields.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
+                    if let Some((field, bytes, mime, filename)) = file {
+                        map.insert(field.clone(), json!({ "mime": mime, "filename": filename, "bytes": bytes.len() }));
+                    }
+                    Value::Object(map)
                 }
                 Body::None => Value::Null,
             };

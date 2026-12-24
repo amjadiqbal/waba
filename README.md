@@ -1,13 +1,19 @@
 # waba
 
 **One crate for the WhatsApp Business Cloud API in Rust**: messages of every type, media,
-templates, signed webhooks with a duplicate guard, a rate-limited outbox, an inbox that knows
-the 24-hour window, several numbers, shop helpers, a fake client for tests, and a
-[Laravel Rust](https://laravel.com/rust) notification channel.
+templates with a review linter, signed webhooks with a duplicate guard, a rate-limited outbox,
+an inbox that knows the 24-hour window, **broadcast campaigns that respect opt-outs and resume
+after a crash**, a **keyword chatbot router with conversation state**, **Flows** (builder,
+management and the encrypted data endpoint), the business management API, analytics and a
+cost meter, Embedded Signup, catalog and orders, JazzCash/Easypaisa pay links, shared Redis /
+SQLite / PostgreSQL stores, a `waba` command-line tool, a fake client for tests, and a
+[Laravel Rust](https://laravel.com/rust) integration.
 
 ```rust
+# async fn run() -> Result<(), Box<dyn std::error::Error>> {
 let client = waba::Client::new(std::env::var("WABA_TOKEN")?, "123456789012345")?;
 client.send("+15550001111", waba::Message::text("Your order #1042 has shipped.")).await?;
+# Ok(()) }
 ```
 
 > **Unofficial.** Not affiliated with, endorsed by or sponsored by Meta or WhatsApp. `waba`
@@ -22,7 +28,20 @@ client.send("+15550001111", waba::Message::text("Your order #1042 has shipped.")
 ```bash
 cargo add waba                      # any Rust app
 cargo add waba --features laravel   # Laravel Rust app
+cargo add waba --features full      # every optional part (Redis, SQLite, Flows crypto, pay links, calling, groups, regex)
+cargo install waba --features cli   # the `waba` command
 ```
+
+| Feature | Adds |
+|---|---|
+| `laravel` | Laravel Rust provider, channel, routes, events, commands |
+| `redis` / `sqlite` / `postgres` | Shared `Store` for dedupe, opt-outs, chatbot state and campaign checkpoints |
+| `flows` | Flow endpoint encryption (RSA-OAEP + AES-128-GCM) and key generation |
+| `pk-payments` | JazzCash and Easypaisa checkout forms for signed pay links |
+| `calling`, `groups` | Calling API and Groups API wrappers |
+| `regex` | Regex filters in the router |
+| `cli` | The `waba` binary |
+| `full` | All of the above except `laravel`, `postgres` and `cli` |
 
 Rust 1.99 or newer, on Tokio. TLS is rustls; nothing links OpenSSL.
 
@@ -33,7 +52,17 @@ Rust 1.99 or newer, on Tokio. TLS is rustls; nothing links OpenSSL.
 | **Messages** | Text (with link preview), image, video, audio, document, sticker (by link or uploaded id), location, contacts, reactions, replies that quote a message, reply buttons, lists, call-to-action links, flows, location requests, templates with positional or named variables, media headers, URL and quick-reply buttons, one-time-password codes. Meta's documented limits are checked **before** sending. |
 | **Read receipts** | `mark_read`, and `typing` (read receipt plus typing indicator). |
 | **Media** | Upload (multipart), look up, download with the token, delete. |
-| **Templates** | List with pagination, create with name and body checks, delete. |
+| **Templates** | List, get, create, edit, delete, copy to another account, the template library, compare. Carousels, limited-time offers, copy-code, URL, phone and push buttons. **`lint()` checks Meta's review rules before you submit** (variable gaps, leading/trailing variables, example counts, button limits, promo words in a UTILITY template…). Typed status, quality and category webhooks. |
+| **Campaigns** | `Campaign` sends a template to a CSV or list: validates every message first, drops duplicate numbers, skips opted-out customers, checkpoints each send so a re-run resumes, stops retrying on 131049/131066 (frequency cap) and records 131050 opt-outs. Dry run, CSV/JSON reports. Marketing Messages API (`send_marketing`). |
+| **Opt-outs** | `OptOuts` learns from STOP/START keywords, Meta's "Stop promotions" `user_preferences` webhook and error 131050. |
+| **Chatbot router** | `Router` with filters (text, keywords, contains, `/command`, regex, button id, media, location, order, flow reply, state, number) combined with `and`/`or`/`not`; per-customer state, `ask()` / `wait_for_reply()`, remembered values, a fallback. |
+| **Flows** | A typed Flow JSON builder with validation; create, upload, publish, deprecate, delete; and the encrypted data endpoint (`FlowEndpoint::handle`), health checks, key generation and public-key upload. |
+| **Business management** | Business profile, phone numbers (register, PIN, verification codes), QR codes, block/unblock users, app subscriptions and webhook overrides, commerce settings. |
+| **Analytics and costs** | Pricing analytics and template analytics, and `CostMeter`, which totals billable messages from status webhooks. |
+| **Embedded Signup** | Code exchange, token check and `onboard()` (subscribe app + register number) for Tech Providers. |
+| **Shared stores** | `Store` trait with memory, Redis (`SET NX PX`) and SQLite / PostgreSQL backends. |
+| **Calling, groups** | Thin, typed wrappers for the official Calling and Groups APIs (feature flags; Meta limits who can use them). |
+| **CLI** | `waba send`, `templates list/lint/create`, `media`, `numbers`, `profile`, `qr`, `campaign --csv`, `webhook sign/send/parse`, `flows keygen/upload-key/decrypt`. |
 | **Webhooks** | The `hub.challenge` handshake, `X-Hub-Signature-256` checked in constant time over the **raw** body before parsing, several app secrets for rotation, a body size limit, typed events: text, media, location, contacts, reactions, button and list replies, flow answers, template buttons, orders, statuses, errors. Other fields pass through untouched. |
 | **Duplicate guard** | Meta delivers some events more than once. `dedupe::only_new` drops repeats (in memory with a TTL, or your own shared store). |
 | **Outbox** | Waits for a slot instead of failing: per-number throughput (80/s by default) and Meta's per-customer pair limit (burst 45, then 1 per 6 s). Includes `broadcast` for sending to many customers. |
@@ -41,9 +70,9 @@ Rust 1.99 or newer, on Tokio. TLS is rustls; nothing links OpenSSL.
 | **Typed errors** | `is_outside_window`, `is_rate_limit`, `is_invalid_token`, `is_template`, `is_recipient_not_allowed`… |
 | **Inbox** | Conversations with unread counts and statuses, and the 24-hour window. `choose(free_form, template)` sends the right one. |
 | **Several numbers** | `Numbers` holds named clients; look one up by name or by the phone number id a webhook names. |
-| **Shop toolkit** | Order updates (confirmed → delivered, with a "Track order" button), cash-on-delivery confirmation buttons and their replies, "Pay now" links. |
+| **Shop toolkit** | Catalog, single- and multi-product messages, typed incoming orders with totals, order updates (confirmed → delivered, with a "Track order" button), cash-on-delivery confirmation, and **signed, expiring pay links** that open a JazzCash or Easypaisa checkout (`pk-payments`). |
 | **Fake client** | `fake::Fake` records every request and returns realistic answers or the error you choose. Your tests never call Meta. |
-| **Laravel Rust** | Config from `.env`, a service provider, the `WhatsApp` notification channel (route `"support:+1555…"` picks a number; falls back to a template outside the window or on error 131047), webhook routes that check signatures, drop duplicates, fill the inbox and dispatch events, and `waba:test`. |
+| **Laravel Rust** | Config from `.env` (store picked by `WABA_STORE`), a service provider, the `WhatsApp` notification channel (route `"support:+1555…"` picks a number; falls back to a template outside the window or on error 131047), webhook routes that check signatures, drop duplicates, fill the inbox, record opt-outs and costs, route to your chatbot and dispatch events (messages, statuses, template updates, opt-outs), flow endpoint, signup and pay routes, and `waba:test`, `waba:templates`, `waba:campaign`. |
 | **Security** | `#![forbid(unsafe_code)]`. Tokens and secrets are redacted in `Debug`, and errors never carry URLs or headers. |
 
 ## How it compares
@@ -58,7 +87,8 @@ Each row was checked against the crate or package itself in December 2026. ✅ =
 | Limits checked before sending | ✅ | ✅ | ➖ text length | ❌ | ➖ | ➖ |
 | Typed send results and errors | ✅ | ✅ | ❌ JSON values | ❌ | ✅ | ✅ |
 | Media upload / download | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ |
-| Template management | ✅ list, create, delete | ✅ more (library, groups) | ❌ | ❌ | ❌ | ✅ |
+| Template management | ✅ incl. library, edit, copy, compare | ✅ | ❌ | ❌ | ❌ | ✅ |
+| **Template review linter** | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Webhook signature over raw body | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |
 | Secret rotation | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
 | **Duplicate-event guard** | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
@@ -70,11 +100,18 @@ Each row was checked against the crate or package itself in December 2026. ✅ =
 | Fake client for tests | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Laravel Rust channel + webhook events | ✅ | ✅ | ✅ | n/a | n/a | n/a |
 | Template fallback outside 24 h window | ✅ also on error 131047 | ✅ | ❌ | n/a | n/a | n/a |
-| Calling, groups, analytics, Embedded Signup | ❌ use `client.post` | ✅ | ❌ | ❌ | ➖ | ➖ |
+| **Campaigns with opt-outs, resume, frequency caps** | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Chatbot router with state | ✅ | ❌ | ❌ | ❌ | ➖ | ✅ filters + listeners |
+| Flows builder + encrypted endpoint | ✅ | ➖ | ❌ | ❌ | ✅ | ✅ |
+| Shared Redis / SQL stores | ✅ | ➖ | ❌ | ❌ | ❌ | ❌ |
+| Business profile, numbers, QR, blocking | ✅ | ✅ | ❌ | ✅ some | ✅ some | ✅ |
+| Analytics + cost meter | ✅ | ➖ analytics | ❌ | ❌ | ❌ | ❌ |
+| Embedded Signup | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Calling, groups | ✅ (features) | ✅ | ❌ | ❌ | ➖ | ✅ calling |
+| Command-line tool | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 
-Choose `waba` if you want the outbox, the duplicate guard, the inbox and the shop helpers in
-one crate. Choose `whatsapp-cloud` if you need calling, groups, analytics or a Tech Provider
-client. `waba` reaches any other endpoint through `client.get` / `post` / `delete`.
+Every other endpoint is still one call away through `client.get` / `post` / `delete`. The full
+matrix across 20+ packages, with sources, is in the repository's research notes.
 
 [whatsapp-cloud]: https://crates.io/crates/whatsapp-cloud
 [laravel-whatsapp-cloud]: https://crates.io/crates/laravel-whatsapp-cloud
@@ -161,6 +198,58 @@ if let Some(CodDecision::Confirmed(order)) = cod_reply(&message) {
 # Ok(()) }
 ```
 
+### A campaign that respects opt-outs
+
+```rust
+use std::sync::Arc;
+use waba::campaign::{Campaign, Recipient};
+use waba::store::MemoryStore;
+# async fn run(outbox: waba::outbox::Outbox, csv: &str) -> waba::Result<()> {
+let report = Campaign::new("december-sale", Arc::new(MemoryStore::new()))
+    .recipients(Recipient::from_csv(csv)?)          // columns: phone,name
+    .message(|r| waba::Message::template("december_sale", "en_US")
+        .body_named([("name", r.vars["name"].clone())]))
+    .run(&outbox)
+    .await?;
+println!("sent {}, skipped {} opted out", report.sent, report.skipped_opted_out);
+# Ok(()) }
+```
+
+Run it again with the same name after a crash and it carries on where it stopped. Use a Redis
+or database store to share opt-outs and checkpoints between servers.
+
+### A chatbot
+
+```rust
+use std::sync::Arc;
+use waba::router::{Ctx, Filter, Router};
+# fn build(client: waba::Client) -> Router {
+Router::new(client, Arc::new(waba::store::MemoryStore::new()))
+    .on(Filter::keywords(["hi", "hello", "menu"]), |ctx: Ctx| async move {
+        ctx.reply(waba::Message::text("Reply 1 for orders, 2 for support.")).await?;
+        Ok(())
+    })
+    .on(Filter::text_eq("1"), |ctx: Ctx| async move {
+        let answer = ctx.ask(waba::Message::text("Your order number?"), std::time::Duration::from_secs(300)).await?;
+        if let Some(order) = answer.as_ref().and_then(|m| m.text()) {
+            ctx.reply(waba::Message::text(format!("Looking up {order}…"))).await?;
+        }
+        Ok(())
+    })
+# }
+```
+
+### The command line
+
+```bash
+export WABA_ACCESS_TOKEN=... WABA_PHONE_NUMBER_ID=... WABA_BUSINESS_ACCOUNT_ID=...
+waba send --to +15550001111 --template hello_world
+waba templates lint order_update.json
+waba campaign --name dec-sale --csv customers.csv --template december_sale --named --dry-run
+waba webhook send http://127.0.0.1:8000/api/whatsapp/webhook sample.json --secret "$WABA_APP_SECRET"
+waba flows keygen && waba flows upload-key flows-public.pem
+```
+
 ### Test without Meta
 
 ```rust
@@ -228,10 +317,8 @@ token, the webhook and your first message, in about 15 minutes.
 
 ## Roadmap
 
-- 0.2: shared (Redis, database) duplicate and inbox stores; more template components;
-  business profile and phone number settings.
-- 0.3: JazzCash and Easypaisa payment links through the `pk-payments` crate (optional
-  feature).
+- 0.3: Laravel Rust admin screens (campaigns, conversations, templates), a webhook replay
+  queue, and Payments API flows where Meta opens them to more countries.
 
 ## Custom Development
 

@@ -1,6 +1,6 @@
 # waba
 
-> Rust crate for Meta's WhatsApp Business Cloud API (unofficial, not affiliated with Meta). Typed messages, media, templates, signed webhooks with a duplicate guard, a rate-limited outbox, an inbox that tracks the 24-hour window, several numbers, shop helpers, a fake client, and a Laravel Rust notification channel behind the `laravel` feature. Official Cloud API only, never WhatsApp Web.
+> Rust crate for Meta's WhatsApp Business Cloud API (unofficial, not affiliated with Meta). Typed messages, media, templates with a review linter, signed webhooks with a duplicate guard, a rate-limited outbox, an inbox that tracks the 24-hour window, opt-out-aware campaigns, a chatbot router, Flows (builder + encrypted endpoint), business management, analytics and a cost meter, Embedded Signup, catalog/orders, pay links, Redis/SQLite/PostgreSQL stores, a CLI, a fake client, and Laravel Rust integration behind the `laravel` feature. Official Cloud API only, never WhatsApp Web.
 
 Install: `cargo add waba` (Laravel Rust: `cargo add waba --features laravel`). Rust 1.99+, Tokio, rustls.
 
@@ -11,13 +11,18 @@ Install: `cargo add waba` (Laravel Rust: `cargo add waba --features laravel`). R
 - `client.get/post/delete(path)` for any other Graph endpoint
 - `waba::Message::{text, image_url, image_id, video_*, audio_*, document_*, sticker_*, location, contacts, reaction, remove_reaction, buttons, list, cta_url, flow, location_request, template}` with modifiers `.preview_url .caption .filename .place .header_text .footer .reply_to .flow_navigate .flow_draft .body_text .body_named .header_param .header_media .url_button .quick_reply_button .otp_code .component`; `message.validate()` checks Meta's limits
 - `client.media().{upload(bytes, mime, filename), info(id), download(id), delete(id)}`
-- `client.templates().{list(), create(&NewTemplate), delete(name)}` (needs business account id)
+- `client.templates().{list(), get(name), create(&NewTemplate), edit(id, components), delete(name), library(..), create_from_library(..), copy_to(target)}`; `NewTemplate::lint() -> Vec<Lint>` (needs business account id)
+- `client.send_marketing(to, template, strict)`; `client.with_credentials(token, pnid, waba)`; `client.for_number(pnid)`
+- `client.business().{profile, update_profile, phone_numbers, register, set_pin, request_code, verify_code, create_qr, qr_codes, delete_qr, block, unblock, blocked, subscribe_app, override_waba_webhook, override_number_webhook, set_cart_enabled, set_catalog_visible}`
+- `client.analytics().{enable_insights, pricing(PricingQuery), templates(..), compare_templates(..)}`; `waba::analytics::CostMeter`
+- `client.flows().{create, list, upload_json, publish, deprecate, delete, set_public_key}`; `waba::flows::{FlowJson, Screen, Component, Action}`; feature `flows`: `FlowEndpoint::from_pem(pem).handle(body, |req| async { Ok(Reply::screen(..)) })`, `generate_keypair()`
+- `client.calls()` (feature `calling`), `client.groups()` (feature `groups`)
 - Errors: `waba::Error::{Api(Box<ApiError>), Transport, Decode, Invalid, NotConfigured, UnknownNumber}`; `error.is_retryable()`; `ApiError::{is_rate_limit, is_outside_window, is_invalid_token, is_undeliverable, is_recipient_not_allowed, is_template, is_permission}`
 
 ## Webhooks
 
 - `waba::webhook::Verifier::new(verify_token, app_secret).also_accept(old_secret)`; `.challenge(query) -> challenge string`; `.receive(raw_body, signature_header) -> Vec<Event>`
-- `Event::{Message(Inbound), Status(Status), Error{..}, Other{field, value}}`; `Inbound { id, from, timestamp, phone_number_id, profile_name, reply_to, content: Content }`, `inbound.text()`, `inbound.reply_id()`
+- `Event::{Message(Inbound), Status(Status), Template(TemplateUpdate), UserPreference(UserPreference), Error{..}, Other{field, value}}`; `Inbound { id, from, timestamp, phone_number_id, profile_name, reply_to, content: Content }`, `inbound.text()`, `inbound.reply_id()`
 - `waba::dedupe::{MemoryDedupe, only_new, Dedupe}` drops repeated deliveries
 - `waba::webhook::sign(body, secret)` for tests
 
@@ -27,14 +32,24 @@ Install: `cargo add waba` (Laravel Rust: `cargo add waba --features laravel`). R
 - `waba::inbox::Inbox` with `.record(&event)`, `.record_outbound`, `.conversation(wa_id)`, `.conversations()`, `.window_open(wa_id)`, `.choose(free_form, template)`
 - `waba::Numbers::new().add(name, client)`, `.get(name)`, `.default_client()`, `.by_phone_number_id(id)`
 - `waba::shop::{OrderUpdate, Stage, cod_confirmation, cod_reply, CodDecision, payment_link}`
+- `waba::store::{Store, MemoryStore, RedisStore, SqlStore, StoreDedupe}`
+- `waba::optout::OptOuts::new(store)` with `.observe_event`, `.is_opted_out`, `.opt_out`, `.opt_in`
+- `waba::campaign::{Campaign::new(name, store).recipients(Recipient::from_csv(csv)?).message(|r| ..).dry_run(b).run(&outbox) -> Report}`
+- `waba::router::{Router::new(client, store).on(Filter::keywords([..]), |ctx| async { .. }).fallback(..)}`; `Ctx::{reply, set_state, ask, wait_for_reply, remember, recall}`
+- `waba::signup::Signup::new(client, app_id, app_secret).onboard(code, waba, pnid, pin)`
+- `waba::paylink::PayLinks::new(base, key).link(order, paisa, Gateway, ttl)` / `.verify(order, query)`
 - `waba::fake::Fake::new()`, `.client()`, `.sent()`, `.assert_sent_to`, `.assert_sent_count`, `.fail_next(ApiError)`, `.respond_with(json)`
 
 ## Laravel Rust (`laravel` feature)
 
-- Provider `waba::laravel::WabaServiceProvider`; env `WABA_ACCESS_TOKEN, WABA_PHONE_NUMBER_ID, WABA_BUSINESS_ACCOUNT_ID, WABA_NUMBERS, WABA_VERIFY_TOKEN, WABA_APP_SECRET, WABA_APP_SECRET_PREVIOUS`
+- Provider `waba::laravel::WabaServiceProvider`; env `WABA_ACCESS_TOKEN, WABA_PHONE_NUMBER_ID, WABA_BUSINESS_ACCOUNT_ID, WABA_NUMBERS, WABA_VERIFY_TOKEN, WABA_APP_SECRET, WABA_APP_SECRET_PREVIOUS, WABA_STORE, WABA_STORE_URL, WABA_PAY_URL, WABA_PAY_KEY, WABA_FLOWS_KEY_PATH, WABA_APP_ID`
 - Channel `WhatsApp` (`#[via(WhatsApp)]` returning `WabaMessage::new(msg).or_template(tpl).from_number(name)`); route `"name:+number"` picks a number
-- Routes `waba::laravel::verify_webhook` (GET), `waba::laravel::handle_webhook` (POST); events `WabaWebhookReceived`, `WabaMessageReceived`, `WabaStatusUpdated`
-- Command `waba:test --to=+1555… [--from=name] [--text=..]`
+- Routes `waba::laravel::verify_webhook` (GET), `waba::laravel::handle_webhook` (POST); events `WabaWebhookReceived`, `WabaMessageReceived`, `WabaStatusUpdated`, `WabaTemplateUpdated`, `WabaOptOutChanged`, `WabaCustomerOnboarded`; routes `flows_endpoint` (with a `WabaFlows` instance), `signup_callback`, `pay_page` (feature `pk-payments`, with `WabaPayGateways`); register a `Router` instance to route messages
+- Commands `waba:test --to=+1555… [--from=name] [--text=..]`, `waba:templates [--lint=file]`, `waba:campaign --name --csv --template [--lang] [--dry-run]`
+
+## CLI (`cargo install waba --features cli`)
+
+- `waba send|templates list/lint/create|media upload/download|numbers|profile|qr|campaign|webhook sign/send/parse|flows keygen/upload-key/decrypt`; env `WABA_ACCESS_TOKEN`, `WABA_PHONE_NUMBER_ID`, `WABA_BUSINESS_ACCOUNT_ID`, `WABA_APP_SECRET`
 
 ## Docs
 

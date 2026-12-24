@@ -34,7 +34,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        features: ["", "--features laravel"]
+        features: ["--no-default-features", "", "--features laravel", "--features full,postgres,laravel,cli"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,7 +52,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        features: ["", "--features laravel"]
+        features: ["", "--features laravel", "--features full,laravel,cli"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,6 +64,56 @@ jobs:
       - run: cargo test --all-targets ${{ matrix.features }}
       - run: cargo test --doc ${{ matrix.features }}
 
+  stores:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: ci-only-not-secret
+          POSTGRES_DB: waba
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 2s --health-retries 15
+    env:
+      WABA_TEST_REDIS_URL: redis://127.0.0.1:6379/
+      WABA_TEST_POSTGRES_URL: postgres://postgres:ci-only-not-secret@127.0.0.1:5432/waba
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --features full,postgres --test stores -- --nocapture
+
+  cli:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --features cli --bin waba
+      - name: Offline commands work
+        run: |
+          set -e
+          B=target/debug/waba
+          $B --help
+          $B webhook sign fixtures/webhooks/text_message.json --secret fake-app-secret | grep -q '^sha256='
+          $B webhook parse fixtures/webhooks/text_message.json | grep -q Message
+          $B flows keygen --out-dir "$RUNNER_TEMP"
+          test -s "$RUNNER_TEMP/flows-public.pem"
+          printf '%s' '{"name":"order_update","language":"en_US","category":"UTILITY","components":[{"type":"BODY","text":"Hi {{1}}, order shipped.","example":{"body_text":[["Sam"]]}}]}' > "$RUNNER_TEMP/t.json"
+          $B templates lint "$RUNNER_TEMP/t.json"
+
   msrv:
     runs-on: ubuntu-latest
     steps:
@@ -74,7 +124,7 @@ jobs:
         with:
           toolchain: "1.99"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo check --all-targets --features laravel
+      - run: cargo check --all-targets --features full,postgres,laravel,cli
       - run: cargo test
 
   deny:

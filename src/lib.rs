@@ -24,23 +24,39 @@ mod error;
 mod retry;
 mod secret;
 
+pub mod analytics;
+pub mod business;
+#[cfg(feature = "calling")]
+pub mod calling;
+pub mod campaign;
 pub mod dedupe;
 pub mod fake;
+pub mod flows;
+#[cfg(feature = "groups")]
+pub mod groups;
 pub mod inbox;
 pub mod media;
 pub mod message;
 pub mod numbers;
+pub mod optout;
 pub mod outbox;
+pub mod paylink;
+pub mod router;
 pub mod shop;
+pub mod signup;
+pub mod store;
 pub mod templates;
 pub mod webhook;
 
 #[cfg(feature = "laravel")]
 pub mod laravel;
 
-pub use client::{Client, ClientBuilder, DEFAULT_BASE_URL, DEFAULT_GRAPH_VERSION, SendResponse};
+pub use client::{BoxFuture, Client, ClientBuilder, DEFAULT_BASE_URL, DEFAULT_GRAPH_VERSION, SendResponse};
 pub use error::{ApiError, Error, Result};
 pub use message::Message;
 pub use numbers::Numbers;
 pub use retry::RetryPolicy;
 pub use secret::Secret;
+/// The README's examples, compiled as doc tests.
+#[cfg(doctest)]
+mod readme_check;

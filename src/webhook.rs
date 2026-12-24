@@ -191,7 +191,12 @@ pub enum Event {
         /// The error object.
         error: Value,
     },
-    /// Any other field (template status, account updates, …), untouched.
+    /// A customer changed a messaging preference (`user_preferences`), such as tapping
+    /// "Stop promotions".
+    UserPreference(UserPreference),
+    /// A template's status, quality, category or components changed.
+    Template(TemplateUpdate),
+    /// Any other field (account updates, calls, flows, …), untouched.
     Other {
         /// The webhook field, such as `message_template_status_update`.
         field: String,
@@ -206,6 +211,8 @@ impl Event {
         match self {
             Self::Message(message) => Some(format!("m:{}", message.id)),
             Self::Status(status) => Some(format!("s:{}:{}", status.id, status.status.as_str())),
+            Self::UserPreference(p) => Some(format!("p:{}:{}:{}:{}", p.wa_id, p.category, p.value, p.timestamp)),
+            Self::Template(t) => Some(format!("t:{}:{}:{}", t.id, t.kind.as_str(), t.event)),
             _ => None,
         }
     }
@@ -216,7 +223,8 @@ impl Event {
             Self::Message(message) => Some(&message.phone_number_id),
             Self::Status(status) => Some(&status.phone_number_id),
             Self::Error { phone_number_id, .. } => Some(phone_number_id),
-            Self::Other { .. } => None,
+            Self::UserPreference(preference) => Some(&preference.phone_number_id),
+            Self::Template(_) | Self::Other { .. } => None,
         }
     }
 }
@@ -346,6 +354,104 @@ pub enum Content {
     },
 }
 
+/// A messaging preference change from the `user_preferences` webhook.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct UserPreference {
+    /// The customer.
+    pub wa_id: String,
+    /// The business number.
+    pub phone_number_id: String,
+    /// Which preference; `marketing_messages` for promotions.
+    pub category: String,
+    /// `stop` or `resume`.
+    pub value: String,
+    /// Meta's description.
+    pub detail: Option<String>,
+    /// Unix seconds.
+    pub timestamp: i64,
+}
+
+/// Which template webhook field an update came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TemplateUpdateKind {
+    /// `message_template_status_update`: approved, rejected, paused, disabled…
+    Status,
+    /// `message_template_quality_update`: GREEN, YELLOW, RED.
+    Quality,
+    /// `template_category_update`: Meta moved it to another category.
+    Category,
+    /// `message_template_components_update`: its text or buttons changed.
+    Components,
+}
+
+impl TemplateUpdateKind {
+    /// The webhook field name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Status => "message_template_status_update",
+            Self::Quality => "message_template_quality_update",
+            Self::Category => "template_category_update",
+            Self::Components => "message_template_components_update",
+        }
+    }
+}
+
+/// A template changed.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct TemplateUpdate {
+    /// Which field.
+    pub kind: TemplateUpdateKind,
+    /// The template id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// Its language.
+    pub language: String,
+    /// The new value: status (`APPROVED`, `REJECTED`, `PAUSED`…), quality score or category.
+    pub event: String,
+    /// The old value, where Meta sends one.
+    pub previous: Option<String>,
+    /// Meta's reason (rejections, pauses).
+    pub reason: Option<String>,
+    /// The raw value.
+    pub raw: Value,
+}
+
+impl TemplateUpdate {
+    /// Whether the template can be sent now (status update to `APPROVED`).
+    pub fn is_approved(&self) -> bool {
+        self.kind == TemplateUpdateKind::Status && self.event.eq_ignore_ascii_case("APPROVED")
+    }
+}
+
+fn template_update(field: &str, value: &Value) -> Option<TemplateUpdate> {
+    let kind = match field {
+        "message_template_status_update" => TemplateUpdateKind::Status,
+        "message_template_quality_update" => TemplateUpdateKind::Quality,
+        "template_category_update" => TemplateUpdateKind::Category,
+        "message_template_components_update" => TemplateUpdateKind::Components,
+        _ => return None,
+    };
+    let id = value.get("message_template_id").map(|id| match id {
+        Value::String(id) => id.clone(),
+        other => other.to_string(),
+    })?;
+    let first = |keys: &[&str]| keys.iter().find_map(|key| s(value, &format!("/{key}")));
+    Some(TemplateUpdate {
+        kind,
+        id,
+        name: first(&["message_template_name"]).unwrap_or_default(),
+        language: first(&["message_template_language"]).unwrap_or_default(),
+        event: first(&["event", "new_quality_score", "new_category", "message_template_element"]).unwrap_or_default(),
+        previous: first(&["previous_quality_score", "previous_category"]),
+        reason: first(&["reason", "other_info/title"]).filter(|reason| reason != "NONE"),
+        raw: value.clone(),
+    })
+}
+
 /// A status of a message you sent.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -428,6 +534,24 @@ pub fn parse(body: &[u8]) -> Result<Vec<Event>, WebhookError> {
         for change in entry.get("changes").and_then(Value::as_array).into_iter().flatten() {
             let field = change.get("field").and_then(Value::as_str).unwrap_or_default();
             let value = change.get("value").cloned().unwrap_or(Value::Null);
+            if let Some(update) = template_update(field, &value) {
+                events.push(Event::Template(update));
+                continue;
+            }
+            if field == "user_preferences" {
+                let phone_number_id = s(&value, "/metadata/phone_number_id").unwrap_or_default();
+                for preference in value.get("user_preferences").and_then(Value::as_array).into_iter().flatten() {
+                    events.push(Event::UserPreference(UserPreference {
+                        wa_id: s(preference, "/wa_id").unwrap_or_default(),
+                        phone_number_id: phone_number_id.clone(),
+                        category: s(preference, "/category").unwrap_or_default(),
+                        value: s(preference, "/value").unwrap_or_default(),
+                        detail: s(preference, "/detail"),
+                        timestamp: ts(preference),
+                    }));
+                }
+                continue;
+            }
             if field != "messages" {
                 events.push(Event::Other { field: field.to_owned(), value });
                 continue;

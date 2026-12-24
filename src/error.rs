@@ -27,6 +27,9 @@ pub enum Error {
     /// No phone number is registered under this name.
     #[error("unknown phone number name: {0}")]
     UnknownNumber(String),
+    /// A shared store (Redis, SQL) failed. Connection details are stripped.
+    #[error("store error: {0}")]
+    Store(String),
 }
 
 impl Error {
@@ -156,6 +159,17 @@ impl ApiError {
     /// The recipient is not in the test number's allowed list (131030).
     pub fn is_recipient_not_allowed(&self) -> bool {
         self.code == 131_030
+    }
+
+    /// Meta held back a marketing message to protect engagement: a per-user marketing limit
+    /// (131049). Don't retry soon; try that customer again in a day or more.
+    pub fn is_frequency_capped(&self) -> bool {
+        matches!(self.code, 131_049 | 131_066)
+    }
+
+    /// The customer stopped marketing messages (131050). Record the opt-out; never retry.
+    pub fn is_marketing_opt_out(&self) -> bool {
+        self.code == 131_050
     }
 
     /// Template problems (132000-132999).

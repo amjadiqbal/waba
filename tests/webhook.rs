@@ -84,10 +84,31 @@ fn statuses() {
 }
 
 #[test]
-fn other_fields_pass_through() {
+fn template_updates_are_typed() {
     let events = receive("template_status");
+    let Event::Template(update) = &events[0] else { panic!("{events:?}") };
+    assert!(update.is_approved());
+    assert_eq!(update.id, "400000000000001");
+    assert_eq!(update.name, "order_update");
+    assert_eq!(events[0].dedupe_key().as_deref(), Some("t:400000000000001:message_template_status_update:APPROVED"));
+}
+
+#[test]
+fn user_preferences_are_typed() {
+    let events = receive("user_preferences");
+    let Event::UserPreference(preference) = &events[0] else { panic!("{events:?}") };
+    assert_eq!(preference.wa_id, "15550001111");
+    assert_eq!(preference.category, "marketing_messages");
+    assert_eq!(preference.value, "stop");
+    assert_eq!(preference.phone_number_id, "100000000000001");
+}
+
+#[test]
+fn other_fields_pass_through() {
+    let body = br#"{"object":"whatsapp_business_account","entry":[{"id":"1","changes":[{"field":"account_update","value":{"event":"VERIFIED_ACCOUNT"}}]}]}"#;
+    let events = waba::webhook::parse(body).unwrap();
     assert!(
-        matches!(&events[0], Event::Other { field, value } if field == "message_template_status_update" && value["event"] == "APPROVED")
+        matches!(&events[0], Event::Other { field, value } if field == "account_update" && value["event"] == "VERIFIED_ACCOUNT")
     );
 }
 
