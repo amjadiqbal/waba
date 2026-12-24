@@ -1,0 +1,1 @@
+{"object":"whatsapp_business_account","entry":[{"id":"200000000000001","time":1766563400,"changes":[{"value":{"event":"APPROVED","message_template_id":400000000000001,"message_template_name":"order_update","message_template_language":"en"},"field":"message_template_status_update"}]}]}

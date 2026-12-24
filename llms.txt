@@ -1,0 +1,43 @@
+# waba
+
+> Rust crate for Meta's WhatsApp Business Cloud API (unofficial, not affiliated with Meta). Typed messages, media, templates, signed webhooks with a duplicate guard, a rate-limited outbox, an inbox that tracks the 24-hour window, several numbers, shop helpers, a fake client, and a Laravel Rust notification channel behind the `laravel` feature. Official Cloud API only, never WhatsApp Web.
+
+Install: `cargo add waba` (Laravel Rust: `cargo add waba --features laravel`). Rust 1.99+, Tokio, rustls.
+
+## Core API
+
+- `waba::Client::new(token, phone_number_id)` / `Client::builder(..).business_account_id(..).retry(RetryPolicy{..}).build()`
+- `client.send(to, impl Into<Message>) -> Result<SendResponse { message_id, wa_id, message_status }>`; `client.reply(to, reply_to_id, msg)`; `client.mark_read(id)`; `client.typing(id)`
+- `client.get/post/delete(path)` for any other Graph endpoint
+- `waba::Message::{text, image_url, image_id, video_*, audio_*, document_*, sticker_*, location, contacts, reaction, remove_reaction, buttons, list, cta_url, flow, location_request, template}` with modifiers `.preview_url .caption .filename .place .header_text .footer .reply_to .flow_navigate .flow_draft .body_text .body_named .header_param .header_media .url_button .quick_reply_button .otp_code .component`; `message.validate()` checks Meta's limits
+- `client.media().{upload(bytes, mime, filename), info(id), download(id), delete(id)}`
+- `client.templates().{list(), create(&NewTemplate), delete(name)}` (needs business account id)
+- Errors: `waba::Error::{Api(Box<ApiError>), Transport, Decode, Invalid, NotConfigured, UnknownNumber}`; `error.is_retryable()`; `ApiError::{is_rate_limit, is_outside_window, is_invalid_token, is_undeliverable, is_recipient_not_allowed, is_template, is_permission}`
+
+## Webhooks
+
+- `waba::webhook::Verifier::new(verify_token, app_secret).also_accept(old_secret)`; `.challenge(query) -> challenge string`; `.receive(raw_body, signature_header) -> Vec<Event>`
+- `Event::{Message(Inbound), Status(Status), Error{..}, Other{field, value}}`; `Inbound { id, from, timestamp, phone_number_id, profile_name, reply_to, content: Content }`, `inbound.text()`, `inbound.reply_id()`
+- `waba::dedupe::{MemoryDedupe, only_new, Dedupe}` drops repeated deliveries
+- `waba::webhook::sign(body, secret)` for tests
+
+## Extras
+
+- `waba::outbox::Outbox::new(client, Limits::default())` with `.send` and `.broadcast` (throughput + per-customer pair limit)
+- `waba::inbox::Inbox` with `.record(&event)`, `.record_outbound`, `.conversation(wa_id)`, `.conversations()`, `.window_open(wa_id)`, `.choose(free_form, template)`
+- `waba::Numbers::new().add(name, client)`, `.get(name)`, `.default_client()`, `.by_phone_number_id(id)`
+- `waba::shop::{OrderUpdate, Stage, cod_confirmation, cod_reply, CodDecision, payment_link}`
+- `waba::fake::Fake::new()`, `.client()`, `.sent()`, `.assert_sent_to`, `.assert_sent_count`, `.fail_next(ApiError)`, `.respond_with(json)`
+
+## Laravel Rust (`laravel` feature)
+
+- Provider `waba::laravel::WabaServiceProvider`; env `WABA_ACCESS_TOKEN, WABA_PHONE_NUMBER_ID, WABA_BUSINESS_ACCOUNT_ID, WABA_NUMBERS, WABA_VERIFY_TOKEN, WABA_APP_SECRET, WABA_APP_SECRET_PREVIOUS`
+- Channel `WhatsApp` (`#[via(WhatsApp)]` returning `WabaMessage::new(msg).or_template(tpl).from_number(name)`); route `"name:+number"` picks a number
+- Routes `waba::laravel::verify_webhook` (GET), `waba::laravel::handle_webhook` (POST); events `WabaWebhookReceived`, `WabaMessageReceived`, `WabaStatusUpdated`
+- Command `waba:test --to=+1555… [--from=name] [--text=..]`
+
+## Docs
+
+- [README](https://github.com/amjadiqbal/waba/blob/main/README.md)
+- [Meta setup guide](https://github.com/amjadiqbal/waba/blob/main/docs/meta-setup.md)
+- [API docs](https://docs.rs/waba)
